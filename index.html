@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>世界杯预测器 v1 — ELO + 泊松 + 蒙特卡洛</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    max-width: 720px; margin: 0 auto; padding: 20px 16px 48px; color: #1a1a1a; line-height: 1.6; }
+  h1 { font-size: 24px; margin: 4px 0 2px; }
+  .sub { color: #666; font-size: 14px; margin-bottom: 20px; }
+  .card { border: 1px solid #ddd; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .card h2 { font-size: 17px; margin: 0 0 10px; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
+  .field { flex: 1; min-width: 120px; }
+  label { display: block; font-size: 13px; color: #555; margin-bottom: 4px; }
+  input, select { width: 100%; padding: 9px 10px; font-size: 16px; border: 1px solid #ccc; border-radius: 8px; }
+  button { background: #111; color: #fff; border: 0; border-radius: 10px;
+    padding: 12px 20px; font-size: 16px; cursor: pointer; width: 100%; margin-top: 12px; }
+  button:active { opacity: .75; }
+  .big { display: flex; gap: 8px; margin: 12px 0 4px; }
+  .big div { flex: 1; text-align: center; border: 1px solid #ddd; border-radius: 10px; padding: 10px 4px; }
+  .big b { display: block; font-size: 26px; }
+  .big span { font-size: 13px; color: #555; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 8px; }
+  td, th { border-bottom: 1px solid #eee; padding: 6px 4px; text-align: left; }
+  td:last-child, th:last-child { text-align: right; }
+  .muted { color: #666; font-size: 13px; }
+  .bar { height: 8px; background: #eee; border-radius: 4px; overflow: hidden; margin: 4px 0 10px; }
+  .bar i { display: block; height: 100%; background: #111; }
+  details { font-size: 14px; }
+  summary { cursor: pointer; font-weight: bold; }
+  code { background: #f2f2f2; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>⚽ 世界杯预测器 v1</h1>
+<p class="sub">ELO 评级 → 泊松期望进球 → 蒙特卡洛模拟 10,000 场。单文件，离线能跑，iPad 用 Safari 打开就能用。</p>
+
+<div class="card">
+  <h2>1 · 输入两支球队</h2>
+  <div class="row">
+    <div class="field"><label>主队 / A 队</label><input id="teamA" value="阿根廷"></div>
+    <div class="field"><label>A 队 ELO（可改）</label><input id="eloA" type="number" value="1850"></div>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <div class="field"><label>客队 / B 队</label><input id="teamB" value="法国"></div>
+    <div class="field"><label>B 队 ELO（可改）</label><input id="eloB" type="number" value="1840"></div>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <div class="field"><label>模拟场次</label>
+      <select id="sims"><option value="1000">1,000 场（快）</option><option value="10000" selected>10,000 场</option><option value="50000">50,000 场（慢一点）</option></select>
+    </div>
+    <div class="field"><label>主队优势</label>
+      <select id="homeAdv"><option value="0">中立场地（+0）</option><option value="60" selected>A 队主场（+60 ELO）</option></select>
+    </div>
+  </div>
+  <button id="runBtn">▶ 开始模拟</button>
+  <p class="muted">ELO 是示例值，不是实时官方排名——先跑通模型，再换真实数据。改 ELO 再点一次，就能看到概率怎么变。</p>
+</div>
+
+<div class="card" id="resultCard" style="display:none">
+  <h2>2 · 模拟结果</h2>
+  <p id="xgLine" class="muted"></p>
+  <div class="big">
+    <div><b id="pWinA">–</b><span id="labelWinA">A 胜</span></div>
+    <div><b id="pDraw">–</b><span>平局</span></div>
+    <div><b id="pWinB">–</b><span id="labelWinB">B 胜</span></div>
+  </div>
+  <div id="bars"></div>
+  <h2 style="margin-top:16px">最可能出现的比分（前 5）</h2>
+  <table id="scoreTable"><tr><th>比分</th><th>概率</th></tr></table>
+  <p class="muted" id="simNote"></p>
+</div>
+
+<div class="card">
+  <h2>3 · 模型是怎么算的（先事实，再方法）</h2>
+  <details open>
+    <summary>展开：三步，每一步都能验证</summary>
+    <p><b>① ELO → 胜率期望：</b><code>E = 1 / (1 + 10^(-ΔELO/400))</code>。两队 ELO 差 100 分，强队单场期望得分约 0.64。</p>
+    <p><b>② 期望进球（泊松 λ）：</b><code>λA = 1.35 × 10^(Δ/800)</code>，<code>λB = 1.35 × 10^(-Δ/800)</code>，限制在 0.3–3.0 之间。Δ 是加主场优势后的 ELO 差。1.35 是世界杯场均每队进球的大致量级。</p>
+    <p><b>③ 蒙特卡洛：</b>按泊松分布随机抽每队进球，重复 N 场，数胜 / 平 / 负各占多少。场次越多，结果越稳定——把 1,000 场和 50,000 场各跑一次，对比就知道了。</p>
+    <p><b>复盘作业（下一步）：</b>① 找 3 场已踢完的真实比赛，用赛前 ELO 跑模型，看预测和实际比分差多少；② 把 ELO 换成最新真实值；③ 想想模型缺了什么：伤病、红牌、天气、淘汰赛加时——都记下来，这是 v2 的清单。</p>
+  </details>
+</div>
+
+<script>
+// ---------- 纯函数：不依赖 DOM，可在 Node 里直接测试 ----------
+function expectedScore(diff) { return 1 / (1 + Math.pow(10, -diff / 400)); }
+function lambdas(eloA, eloB, homeAdv) {
+  const d = (eloA + homeAdv) - eloB;
+  const clamp = x => Math.min(3.0, Math.max(0.3, x));
+  return { lambdaA: clamp(1.35 * Math.pow(10, d / 800)),
+           lambdaB: clamp(1.35 * Math.pow(10, -d / 800)), diff: d };
+}
+// Knuth 算法抽泊松样本
+function poissonSample(lambda, rand) {
+  const L = Math.exp(-lambda); let k = 0, p = 1;
+  do { k++; p *= rand(); } while (p > L);
+  return k - 1;
+}
+function simulateMatch(eloA, eloB, homeAdv, n, rand) {
+  rand = rand || Math.random;
+  const { lambdaA, lambdaB } = lambdas(eloA, eloB, homeAdv);
+  let winA = 0, draw = 0, winB = 0; const scores = {};
+  for (let i = 0; i < n; i++) {
+    const a = poissonSample(lambdaA, rand), b = poissonSample(lambdaB, rand);
+    if (a > b) winA++; else if (a === b) draw++; else winB++;
+    const key = a + '-' + b; scores[key] = (scores[key] || 0) + 1;
+  }
+  const top = Object.entries(scores).sort((x, y) => y[1] - x[1]).slice(0, 5)
+    .map(([s, c]) => ({ score: s, p: c / n }));
+  return { lambdaA, lambdaB, winA: winA / n, draw: draw / n, winB: winB / n, top, n };
+}
+// ---------- 页面逻辑：只在浏览器里跑 ----------
+if (typeof document !== 'undefined') {
+  document.getElementById('runBtn').addEventListener('click', () => {
+    const teamA = document.getElementById('teamA').value.trim() || 'A 队';
+    const teamB = document.getElementById('teamB').value.trim() || 'B 队';
+    const eloA = parseFloat(document.getElementById('eloA').value) || 1500;
+    const eloB = parseFloat(document.getElementById('eloB').value) || 1500;
+    const n = parseInt(document.getElementById('sims').value, 10);
+    const homeAdv = parseInt(document.getElementById('homeAdv').value, 10);
+    const r = simulateMatch(eloA, eloB, homeAdv, n);
+    const pct = x => (x * 100).toFixed(1) + '%';
+    document.getElementById('resultCard').style.display = 'block';
+    document.getElementById('xgLine').textContent =
+      '期望进球：' + teamA + ' ' + r.lambdaA.toFixed(2) + ' — ' + teamB + ' ' + r.lambdaB.toFixed(2) +
+      '（ELO 差 ' + (eloA + homeAdv - eloB) + '，含主场 +' + homeAdv + '）';
+    document.getElementById('labelWinA').textContent = teamA + ' 胜';
+    document.getElementById('labelWinB').textContent = teamB + ' 胜';
+    document.getElementById('pWinA').textContent = pct(r.winA);
+    document.getElementById('pDraw').textContent = pct(r.draw);
+    document.getElementById('pWinB').textContent = pct(r.winB);
+    document.getElementById('bars').innerHTML =
+      [['A 胜', r.winA], ['平局', r.draw], ['B 胜', r.winB]].map(([k, v]) =>
+        '<div class="muted">' + k + ' ' + pct(v) + '</div><div class="bar"><i style="width:' + (v * 100).toFixed(1) + '%"></i></div>').join('');
+    document.getElementById('scoreTable').innerHTML =
+      '<tr><th>比分</th><th>概率</th></tr>' +
+      r.top.map(t => '<tr><td>' + t.score + '</td><td>' + pct(t.p) + '</td></tr>').join('');
+    document.getElementById('simNote').textContent =
+      '基于 ' + n.toLocaleString() + ' 场蒙特卡洛模拟。换模拟场次再跑一次，看数字抖动多少——这就是蒙特卡洛的误差。';
+    document.getElementById('resultCard').scrollIntoView({ behavior: 'smooth' });
+  });
+}
+</script>
+</body>
+</html>
